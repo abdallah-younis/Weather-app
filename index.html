@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b1324">
+    <title>Weather App</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body data-theme="clear-night">
+    <div class="ambient-bg" aria-hidden="true"></div>
+
+    <main class="app">
+        <header class="app__header">
+            <form class="search" id="search-form" role="search" novalidate>
+                <span class="search__icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                    </svg>
+                </span>
+                <input
+                    type="search"
+                    id="search-input"
+                    class="search__input"
+                    placeholder="Search city (e.g., Tokyo, New York)..."
+                    aria-label="Search for a city"
+                    autocomplete="off"
+                    spellcheck="false"
+                >
+                <button type="button" id="clear-search" class="search__clear" aria-label="Clear search" hidden>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+                <button type="submit" class="search__submit">Search</button>
+            </form>
+
+            <div class="controls">
+                <button type="button" id="geo-btn" class="icon-btn" title="Use current location" aria-label="Use my current location">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polygon points="3 11 22 2 13 21 11 13 3 11"></polygon>
+                    </svg>
+                    <span class="icon-btn__label">Locate</span>
+                </button>
+
+                <div class="unit-toggle" role="group" aria-label="Temperature unit">
+                    <button type="button" id="unit-metric" class="unit-toggle__btn is-active" data-unit="metric" aria-pressed="true">°C</button>
+                    <button type="button" id="unit-imperial" class="unit-toggle__btn" data-unit="imperial" aria-pressed="false">°F</button>
+                </div>
+            </div>
+        </header>
+
+        <nav class="recent-bar" id="recent-cities" aria-label="Recent searches" hidden></nav>
+
+        <div class="status-banner" id="status-banner" role="status" aria-live="polite" hidden>
+            <span class="status-banner__text" id="status-text"></span>
+            <button type="button" class="status-banner__close" id="status-close" aria-label="Dismiss message">&times;</button>
+        </div>
+
+        <div class="dashboard" id="dashboard" aria-busy="false">
+            <section class="panel hero" aria-label="Current weather">
+                <div class="hero__top">
+                    <div class="hero__location">
+                        <h1 class="hero__city" id="city-name">Loading...</h1>
+                        <p class="hero__datetime" id="local-datetime">&nbsp;</p>
+                    </div>
+                    <div class="hero__condition">
+                        <span class="condition-pill" id="weather-badge">--</span>
+                        <span class="hero__description" id="weather-description">--</span>
+                    </div>
+                </div>
+
+                <div class="hero__main">
+                    <div class="hero__temp-wrap">
+                        <div class="hero__icon-box" id="weather-icon-box">
+                            <span id="weather-icon" class="hero__icon" role="img" aria-label="Current weather condition">🌤️</span>
+                        </div>
+                        <p class="hero__temp" id="temperature">--°</p>
+                    </div>
+
+                    <div class="hero__meta">
+                        <div class="meta-chip">
+                            <span class="meta-chip__label">High / Low</span>
+                            <span class="meta-chip__value" id="temp-minmax">--° / --°</span>
+                        </div>
+                        <div class="meta-chip">
+                            <span class="meta-chip__label">Feels Like</span>
+                            <span class="meta-chip__value" id="hero-feels-like">--°</span>
+                        </div>
+                        <div class="meta-chip">
+                            <span class="meta-chip__label">Sunrise</span>
+                            <span class="meta-chip__value" id="sunrise-time">--</span>
+                        </div>
+                        <div class="meta-chip">
+                            <span class="meta-chip__label">Sunset</span>
+                            <span class="meta-chip__value" id="sunset-time">--</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="panel hourly" aria-label="Hourly forecast">
+                <div class="panel__header">
+                    <h2 class="panel__title">Next 24 Hours</h2>
+                    <span class="panel__subtitle" id="hourly-subtitle">3-hour intervals</span>
+                </div>
+                <div class="hourly__list" id="hourly-list"></div>
+            </section>
+
+            <div class="dashboard-grid">
+                <section class="panel forecast" aria-label="5-day forecast">
+                    <div class="panel__header">
+                        <h2 class="panel__title">5-Day Forecast</h2>
+                    </div>
+                    <div class="daily__list" id="daily-list"></div>
+                </section>
+
+                <section class="panel details" aria-label="Current weather metrics">
+                    <div class="panel__header">
+                        <h2 class="panel__title">Conditions</h2>
+                    </div>
+                    <div class="details__grid">
+                        <article class="metric-card">
+                            <div class="metric-card__head">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"></path>
+                                </svg>
+                                <span>Real Feel</span>
+                            </div>
+                            <p class="metric-card__value" id="detail-feels-like">--°</p>
+                            <p class="metric-card__note" id="detail-feels-note">--</p>
+                        </article>
+
+                        <article class="metric-card">
+                            <div class="metric-card__head">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path>
+                                </svg>
+                                <span>Humidity</span>
+                            </div>
+                            <p class="metric-card__value" id="detail-humidity">--%</p>
+                            <p class="metric-card__note" id="detail-humidity-note">--</p>
+                        </article>
+
+                        <article class="metric-card">
+                            <div class="metric-card__head">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"></path>
+                                </svg>
+                                <span>Wind</span>
+                            </div>
+                            <p class="metric-card__value" id="detail-wind">--</p>
+                            <p class="metric-card__note" id="detail-wind-note">--</p>
+                        </article>
+
+                        <article class="metric-card">
+                            <div class="metric-card__head">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <circle cx="12" cy="12" r="10"></circle>
+                                    <polyline points="12 6 12 12 16 14"></polyline>
+                                </svg>
+                                <span>Pressure</span>
+                            </div>
+                            <p class="metric-card__value" id="detail-pressure">--</p>
+                            <p class="metric-card__note" id="detail-pressure-note">--</p>
+                        </article>
+
+                        <article class="metric-card">
+                            <div class="metric-card__head">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                                    <circle cx="12" cy="12" r="3"></circle>
+                                </svg>
+                                <span>Visibility</span>
+                            </div>
+                            <p class="metric-card__value" id="detail-visibility">--</p>
+                            <p class="metric-card__note" id="detail-visibility-note">--</p>
+                        </article>
+
+                        <article class="metric-card">
+                            <div class="metric-card__head">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path>
+                                </svg>
+                                <span>Cloud Cover</span>
+                            </div>
+                            <p class="metric-card__value" id="detail-clouds">--%</p>
+                            <p class="metric-card__note" id="detail-clouds-note">--</p>
+                        </article>
+                    </div>
+                </section>
+            </div>
+        </div>
+    </main>
+
+    <script src="script.js"></script>
+</body>
+</html>

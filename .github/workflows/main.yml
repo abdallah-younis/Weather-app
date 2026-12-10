@@ -10,6 +10,33 @@ jobs:
 
     steps:
       - uses: actions/checkout@v3
+
+      - name: Build image for testing
+        run: docker build -t weather_app:test .
+
+      - name: Health check
+        run: |
+          docker run -d --name weather_test -p 8080:80 weather_app:test
+
+          for i in $(seq 1 10); do
+            if  curl -fsS http://localhost:8080/ > /dev/null &&
+                curl -fsS http://localhost:8080/style.css > /dev/null &&
+                curl -fsS http://localhost:8080/script.js > /dev/null; then
+              echo "Health check passed"
+              exit 0
+            fi
+            echo "Waiting for the app... ($i/10)"
+            sleep 3
+          done
+
+          echo "Health check failed"
+          docker logs weather_test
+          exit 1
+
+      - name: Remove test container
+        if: always()
+        run: docker rm -f weather_test
+
       - name: "docker login"
         run: docker login --username ${{secrets.DOCKER_USERNAME}} --password ${{secrets.DOCKER_PASSWORD}}
       

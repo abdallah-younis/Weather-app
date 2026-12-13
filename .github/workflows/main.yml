@@ -36,12 +36,3 @@ jobs:
       - name: Remove test container
         if: always()
         run: docker rm -f weather_test
-
-      - name: "docker login"
-        run: docker login --username ${{secrets.DOCKER_USERNAME}} --password ${{secrets.DOCKER_PASSWORD}}
-      
-      - name: "building image"
-        run: docker build -t ${{secrets.DOCKER_USERNAME}}/weather-app .
-
-      - name: "push to dockerhub"
-        run: docker push ${{secrets.DOCKER_USERNAME}}/weather-app

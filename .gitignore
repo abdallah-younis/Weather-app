@@ -1,0 +1,7 @@
+﻿node_modules/
+npm-debug.log*
+.DS_Store
+weather.db
+weather.db-shm
+weather.db-wal
+.playwright-mcp/

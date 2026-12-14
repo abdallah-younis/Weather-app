@@ -1,12 +1,21 @@
 (() => {
+    const API_BASE = "/api";
     const API_KEY = "64f60853740a1ee3ba20d0fb595c97d5";
-    const BASE_URL = "https://api.openweathermap.org/data/2.5";
+    const OWM_BASE_URL = "https://api.openweathermap.org/data/2.5";
+    const OWM_GEO_URL = "https://api.openweathermap.org/geo/1.0";
+    const DEFAULT_LOCATION = { type: "city", query: "London" };
     const STORAGE_KEYS = {
         units: "weather_app_units",
         location: "weather_app_location",
         recent: "weather_app_recent",
+        saved: "weather_app_saved",
     };
     const MAX_RECENT = 5;
+    const GEO_ERROR_MESSAGES = {
+        1: "Location access was denied. Search for a place instead.",
+        2: "Your location could not be determined.",
+        3: "Location request timed out. Please try again.",
+    };
 
     // Safe localStorage helpers
     function readStorage(key, fallback) {
@@ -24,6 +33,41 @@
         } catch {
             // Ignore storage errors (e.g., private mode quota)
         }
+    }
+
+    async function apiFetchJson(url, options = {}) {
+        const res = await fetch(url, {
+            headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+            ...options,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            const message =
+                data && typeof data.error === "string"
+                    ? data.error
+                    : `Request failed (${res.status})`;
+            const err = new Error(message);
+            err.status = res.status;
+            err.data = data;
+            throw err;
+        }
+        return data;
+    }
+
+    function hasBackend() {
+        return window.location.protocol === "http:" || window.location.protocol === "https:";
+    }
+
+    async function fetchJsonDirect(url) {
+        const res = await fetch(url);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            const message = (data && typeof data.message === "string" && data.message) ? data.message : `Request failed (${res.status})`;
+            const err = new Error(message);
+            err.status = res.status;
+            throw err;
+        }
+        return data;
     }
 
     // Pure formatting & logic helpers
@@ -207,55 +251,151 @@
         return days.slice(0, 5);
     }
 
-    function buildQueryUrl(endpoint, location, units) {
-        const params = new URLSearchParams({
-            appid: API_KEY,
-            units,
-        });
-
-        if (location.type === "coords") {
-            params.set("lat", String(location.lat));
-            params.set("lon", String(location.lon));
-        } else {
-            params.set("q", location.query);
-        }
-
-        return `${BASE_URL}/${endpoint}?${params.toString()}`;
+    function parseCoordinateQuery(query) {
+        const match = query.match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)$/);
+        if (!match) return null;
+        const lat = Number(match[1]);
+        const lon = Number(match[2]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+        if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+        return { lat, lon };
     }
 
-    function getErrorMessage(status, apiMessage) {
-        if (status === 404) return "City not found. Please check the spelling and try again.";
-        if (status === 401) return "Weather service authentication failed.";
-        if (status === 429) return "Too many requests right now. Please wait a moment and try again.";
-        if (apiMessage) return apiMessage.charAt(0).toUpperCase() + apiMessage.slice(1);
-        return "Unable to load weather data. Please try again.";
+    function parseZipQuery(query) {
+        const match = query.match(/^(\d{5}(?:-\d{4})?)(?:\s*,\s*([a-zA-Z]{2}))?$/);
+        if (!match) return null;
+        return { zip: match[1], country: (match[2] || "us").toLowerCase() };
+    }
+
+    function buildPlaceLabel(place) {
+        return [place.name, place.state, convertCountryCode(place.country)]
+            .map((part) => (part || "").trim())
+            .filter(Boolean)
+            .join(", ");
+    }
+
+    function describePlace(place) {
+        return [place.state, convertCountryCode(place.country)]
+            .map((part) => (part || "").trim())
+            .filter(Boolean)
+            .join(", ");
+    }
+
+    function buildLocationFromPlace(place) {
+        return {
+            type: "coords",
+            lat: place.lat,
+            lon: place.lon,
+            label: buildPlaceLabel(place),
+            query: [place.name, place.state, place.country].filter(Boolean).join(","),
+        };
+    }
+
+    async function geocodePlaces(query, signal) {
+        const params = new URLSearchParams({ q: query, limit: "5", appid: API_KEY });
+        let results = [];
+        if (hasBackend()) {
+            try {
+                const data = await apiFetchJson(`${API_BASE}/geocode?q=${encodeURIComponent(query)}`, { signal });
+                results = Array.isArray(data.results) ? data.results : [];
+            } catch (err) {
+                if (err?.name === "AbortError") throw err;
+                // fall back to direct OpenWeather call
+                try {
+                    results = await fetchJsonDirect(`${OWM_GEO_URL}/direct?${params.toString()}`);
+                } catch (err2) {
+                    if (err2?.name === "AbortError") throw err2;
+                    results = [];
+                }
+            }
+        } else {
+            try {
+                results = await fetchJsonDirect(`${OWM_GEO_URL}/direct?${params.toString()}`);
+            } catch (err) {
+                if (err?.name === "AbortError") throw err;
+                results = [];
+            }
+        }
+
+        const seen = new Set();
+        const places = [];
+        for (const place of Array.isArray(results) ? results : []) {
+            if (!place || typeof place.lat !== "number" || typeof place.lon !== "number") continue;
+            const key = `${place.lat.toFixed(2)},${place.lon.toFixed(2)},${place.name}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            places.push(place);
+        }
+        return places;
+    }
+
+    function buildWeatherApiUrl(location, units) {
+        const params = new URLSearchParams({ units });
+        if (location.type === "coords") {
+            params.set("type", "coords");
+            params.set("lat", String(location.lat));
+            params.set("lon", String(location.lon));
+        } else if (location.type === "zip") {
+            params.set("type", "zip");
+            params.set("zip", location.zip);
+            params.set("country", location.country || "us");
+        } else {
+            params.set("type", "city");
+            params.set("q", location.query);
+        }
+        if (location.label) params.set("label", location.label);
+        return `${API_BASE}/weather?${params.toString()}`;
     }
 
     // Application state
     const savedUnits = readStorage(STORAGE_KEYS.units, "metric");
-    const savedLocation = readStorage(STORAGE_KEYS.location, { type: "city", query: "London" });
+    const storedLocation = readStorage(STORAGE_KEYS.location, null);
     const savedRecent = readStorage(STORAGE_KEYS.recent, []);
+    const savedLocationsLocal = readStorage(STORAGE_KEYS.saved, []);
+
+    function isValidLocation(location) {
+        if (!location) return false;
+        if (
+            location.type === "coords" &&
+            typeof location.lat === "number" &&
+            typeof location.lon === "number"
+        ) {
+            return true;
+        }
+        if (location.type === "zip" && typeof location.zip === "string") {
+            return true;
+        }
+        return typeof location.query === "string" && location.query.trim().length > 0;
+    }
 
     const state = {
         units: savedUnits === "imperial" ? "imperial" : "metric",
-        location:
-            savedLocation && (savedLocation.type === "coords" || savedLocation.query)
-                ? savedLocation
-                : { type: "city", query: "London" },
+        location: isValidLocation(storedLocation) ? storedLocation : DEFAULT_LOCATION,
+        hasStoredLocation: isValidLocation(storedLocation),
         recentCities: Array.isArray(savedRecent) ? savedRecent : [],
+        savedLocations: Array.isArray(savedLocationsLocal) ? savedLocationsLocal : [],
         activeController: null,
         hasLoadedOnce: false,
+        suggestions: [],
+        activeSuggestion: -1,
+        geocodeController: null,
+        geocodeTimer: null,
+        searching: false,
     };
 
     // DOM references
     const el = {
         searchForm: document.getElementById("search-form"),
         searchInput: document.getElementById("search-input"),
+        searchSubmit: document.getElementById("search-submit"),
+        searchSuggestions: document.getElementById("search-suggestions"),
         clearSearch: document.getElementById("clear-search"),
         geoBtn: document.getElementById("geo-btn"),
         unitMetric: document.getElementById("unit-metric"),
         unitImperial: document.getElementById("unit-imperial"),
         recentBar: document.getElementById("recent-cities"),
+        savedList: document.getElementById("saved-list"),
+        saveLocationBtn: document.getElementById("save-location-btn"),
         statusBanner: document.getElementById("status-banner"),
         statusText: document.getElementById("status-text"),
         statusClose: document.getElementById("status-close"),
@@ -309,21 +449,56 @@
         el.unitImperial.setAttribute("aria-pressed", String(!isMetric));
     }
 
-    function addRecentCity(cityDisplayName, queryName) {
-        const cleanQuery = (queryName || cityDisplayName).trim();
-        if (!cleanQuery) return;
+    function getLocationKey(item) {
+        if (typeof item?.lat === "number" && typeof item?.lon === "number") {
+            return `coords:${item.lat.toFixed(3)},${item.lon.toFixed(3)}`;
+        }
+        return `city:${String(item?.query || item?.label || "").trim().toLowerCase()}`;
+    }
 
-        const filtered = state.recentCities.filter(
-            (item) =>
-                item.label.toLowerCase() !== cityDisplayName.toLowerCase() &&
-                item.query.toLowerCase() !== cleanQuery.toLowerCase()
-        );
-        state.recentCities = [{ label: cityDisplayName, query: cleanQuery }, ...filtered].slice(
-            0,
-            MAX_RECENT
-        );
+    function locationFromEntry(item) {
+        if (!item) return null;
+        if (typeof item.lat === "number" && typeof item.lon === "number") {
+            return { type: "coords", lat: item.lat, lon: item.lon, label: item.label, query: item.query };
+        }
+        const query = String(item.query || item.label || "").trim();
+        return query ? { type: "city", query, label: item.label } : null;
+    }
+
+    function normalizeLocationEntry(entry) {
+        const loc = locationFromEntry(entry);
+        if (!loc) return null;
+        return {
+            label: String(entry.label || loc.label || loc.query || "Unknown").trim(),
+            query: loc.query || undefined,
+            lat: typeof loc.lat === "number" ? loc.lat : undefined,
+            lon: typeof loc.lon === "number" ? loc.lon : undefined,
+        };
+    }
+
+    function setRecentCities(items) {
+        const normalized = [];
+        const seen = new Set();
+        for (const item of Array.isArray(items) ? items : []) {
+            const entry = normalizeLocationEntry(item);
+            if (!entry) continue;
+            const key = getLocationKey(entry);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            normalized.push(entry);
+            if (normalized.length >= MAX_RECENT) break;
+        }
+        state.recentCities = normalized;
         writeStorage(STORAGE_KEYS.recent, state.recentCities);
-        renderRecentCities(cityDisplayName);
+    }
+
+    function addRecentCity(entry) {
+        const normalized = normalizeLocationEntry(entry);
+        if (!normalized) return;
+        const newKey = getLocationKey(normalized);
+        const filtered = state.recentCities.filter((item) => getLocationKey(item) !== newKey);
+        setRecentCities([normalized, ...filtered]);
+        renderRecentCities(normalized.label);
     }
 
     function renderRecentCities(activeLabel = "") {
@@ -339,24 +514,389 @@
         el.recentBar.appendChild(label);
 
         for (const item of state.recentCities) {
+            const location = locationFromEntry(item);
+            if (!location) continue;
+
             const btn = document.createElement("button");
             btn.type = "button";
             btn.className = "recent-chip";
             if (
                 activeLabel &&
                 (item.label.toLowerCase() === activeLabel.toLowerCase() ||
-                    item.query.toLowerCase() === activeLabel.toLowerCase())
+                    (item.query || "").toLowerCase() === activeLabel.toLowerCase())
             ) {
                 btn.classList.add("is-current");
             }
             btn.textContent = item.label;
             btn.addEventListener("click", () => {
-                fetchAndRenderWeather({ type: "city", query: item.query });
+                hideSuggestions();
+                fetchAndRenderWeather(location);
             });
             el.recentBar.appendChild(btn);
         }
 
         el.recentBar.hidden = false;
+    }
+
+    // Saved locations (DB-backed via backend, localStorage fallback)
+    function setSavedLocations(items) {
+        const normalized = [];
+        const seen = new Set();
+        for (const item of Array.isArray(items) ? items : []) {
+            const entry = normalizeLocationEntry(item);
+            if (!entry) continue;
+            const key = getLocationKey(entry);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            normalized.push(entry);
+        }
+        state.savedLocations = normalized.slice(0, 10);
+        writeStorage(STORAGE_KEYS.saved, state.savedLocations);
+    }
+
+    function isCurrentLocationSaved() {
+        const key = getLocationKey(state.location);
+        return state.savedLocations.some((item) => getLocationKey(item) === key);
+    }
+
+    function updateSaveButton() {
+        if (!el.saveLocationBtn) return;
+        const saved = isCurrentLocationSaved();
+        el.saveLocationBtn.classList.toggle("is-active", saved);
+        el.saveLocationBtn.querySelector(".icon-btn__label").textContent = saved ? "Saved" : "Save current";
+        el.saveLocationBtn.title = saved ? "Remove this location from saved places" : "Save this location";
+        el.saveLocationBtn.setAttribute("aria-pressed", String(saved));
+    }
+
+    function renderSavedLocations() {
+        if (!el.savedList) return;
+        el.savedList.innerHTML = "";
+
+        if (state.savedLocations.length === 0) {
+            const empty = document.createElement("p");
+            empty.className = "empty-note";
+            empty.textContent = "No saved locations yet. Search for a place and save it.";
+            el.savedList.appendChild(empty);
+            updateSaveButton();
+            return;
+        }
+
+        for (const item of state.savedLocations) {
+            const location = locationFromEntry(item);
+            if (!location) continue;
+
+            const pill = document.createElement("div");
+            pill.className = "saved-pill";
+            if (getLocationKey(item) === getLocationKey(state.location)) {
+                pill.classList.add("is-current");
+            }
+
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "saved-pill__open";
+            openBtn.textContent = item.label;
+            openBtn.title = `Open ${item.label}`;
+            openBtn.addEventListener("click", () => {
+                hideSuggestions();
+                fetchAndRenderWeather(location);
+            });
+
+            const removeBtn = document.createElement("button");
+            removeBtn.type = "button";
+            removeBtn.className = "saved-pill__remove";
+            removeBtn.setAttribute("aria-label", `Remove ${item.label}`);
+            removeBtn.textContent = "×";
+            removeBtn.addEventListener("click", async (event) => {
+                event.stopPropagation();
+                await removeSavedLocation(item);
+            });
+
+            pill.append(openBtn, removeBtn);
+            el.savedList.appendChild(pill);
+        }
+
+        updateSaveButton();
+    }
+
+    async function loadSavedFromServer() {
+        try {
+            const data = await apiFetchJson(`${API_BASE}/saved`);
+            if (Array.isArray(data.items)) {
+                setSavedLocations(data.items);
+            }
+        } catch {
+            // keep local saved locations
+        }
+        renderSavedLocations();
+    }
+
+    async function saveCurrentLocation() {
+        const entry = normalizeLocationEntry({
+            label: state.location.label || state.location.query || "Saved location",
+            query: state.location.query,
+            lat: state.location.lat,
+            lon: state.location.lon,
+        });
+        if (!entry) return;
+
+        if (isCurrentLocationSaved()) {
+            await removeSavedLocation(entry);
+            return;
+        }
+
+        // Optimistic local update
+        setSavedLocations([entry, ...state.savedLocations]);
+        renderSavedLocations();
+
+        try {
+            const data = await apiFetchJson(`${API_BASE}/saved`, {
+                method: "POST",
+                body: JSON.stringify({ location: entry }),
+            });
+            if (Array.isArray(data.items)) {
+                setSavedLocations(data.items);
+                renderSavedLocations();
+            }
+        } catch {
+            // Local copy is already saved; show a soft message
+            showStatus("Saved locally. The server could not be reached to store it in the database.", "info");
+        }
+    }
+
+    async function removeSavedLocation(entry) {
+        const key = getLocationKey(entry);
+        setSavedLocations(state.savedLocations.filter((item) => getLocationKey(item) !== key));
+        renderSavedLocations();
+
+        try {
+            const data = await apiFetchJson(`${API_BASE}/saved/delete`, {
+                method: "POST",
+                body: JSON.stringify({ location: entry }),
+            });
+            if (Array.isArray(data.items)) {
+                setSavedLocations(data.items);
+                renderSavedLocations();
+            }
+        } catch {
+            // Local removal already applied
+        }
+    }
+
+    // Preferences sync (DB-backed)
+    async function loadPreferencesFromServer() {
+        try {
+            const data = await apiFetchJson(`${API_BASE}/preferences`);
+            if (data.units === "metric" || data.units === "imperial") {
+                state.units = data.units;
+                writeStorage(STORAGE_KEYS.units, state.units);
+            }
+            if (isValidLocation(data.lastLocation)) {
+                state.location = data.lastLocation;
+                state.hasStoredLocation = true;
+                writeStorage(STORAGE_KEYS.location, state.location);
+            }
+        } catch {
+            // fall back to localStorage
+        }
+    }
+
+    async function savePreferencesToServer(partial) {
+        try {
+            await apiFetchJson(`${API_BASE}/preferences`, {
+                method: "POST",
+                body: JSON.stringify(partial),
+            });
+        } catch {
+            // localStorage fallback already written
+        }
+    }
+
+    async function loadRecentFromServer() {
+        try {
+            const data = await apiFetchJson(`${API_BASE}/recent`);
+            if (Array.isArray(data.items) && data.items.length > 0) {
+                setRecentCities(data.items);
+            }
+        } catch {
+            // keep local recent list
+        }
+        renderRecentCities(state.location.label || state.location.query || "");
+    }
+
+    // Place search suggestions
+    function hideSuggestions() {
+        state.suggestions = [];
+        state.activeSuggestion = -1;
+        el.searchSuggestions.hidden = true;
+        el.searchSuggestions.innerHTML = "";
+        el.searchInput.setAttribute("aria-expanded", "false");
+        el.searchInput.removeAttribute("aria-activedescendant");
+    }
+
+    function renderSuggestions(places) {
+        el.searchSuggestions.innerHTML = "";
+        state.suggestions = places;
+        state.activeSuggestion = -1;
+        el.searchInput.removeAttribute("aria-activedescendant");
+
+        if (places.length === 0) {
+            el.searchSuggestions.hidden = true;
+            el.searchInput.setAttribute("aria-expanded", "false");
+            return;
+        }
+
+        places.forEach((place, index) => {
+            const item = document.createElement("li");
+            item.className = "search__suggestion";
+            item.id = `search-suggestion-${index}`;
+            item.setAttribute("role", "option");
+            item.setAttribute("aria-selected", "false");
+
+            const name = document.createElement("span");
+            name.className = "search__suggestion-name";
+            name.textContent = place.name;
+
+            const meta = document.createElement("span");
+            meta.className = "search__suggestion-meta";
+            meta.textContent =
+                describePlace(place) || `${place.lat.toFixed(2)}, ${place.lon.toFixed(2)}`;
+
+            item.append(name, meta);
+            item.addEventListener("mousedown", (event) => event.preventDefault());
+            item.addEventListener("click", () => selectSuggestion(index));
+            el.searchSuggestions.appendChild(item);
+        });
+
+        el.searchSuggestions.hidden = false;
+        el.searchInput.setAttribute("aria-expanded", "true");
+    }
+
+    function setActiveSuggestion(nextIndex) {
+        const count = state.suggestions.length;
+        if (count === 0) return;
+
+        state.activeSuggestion = ((nextIndex % count) + count) % count;
+        const items = el.searchSuggestions.querySelectorAll(".search__suggestion");
+        items.forEach((item, index) => {
+            const isActive = index === state.activeSuggestion;
+            item.classList.toggle("is-active", isActive);
+            item.setAttribute("aria-selected", String(isActive));
+        });
+
+        const active = items[state.activeSuggestion];
+        if (active) {
+            el.searchInput.setAttribute("aria-activedescendant", active.id);
+            active.scrollIntoView({ block: "nearest" });
+        }
+    }
+
+    function selectSuggestion(index) {
+        const place = state.suggestions[index];
+        if (!place) return;
+
+        hideSuggestions();
+        el.searchInput.value = "";
+        el.clearSearch.hidden = true;
+        el.searchInput.blur();
+        fetchAndRenderWeather(buildLocationFromPlace(place));
+    }
+
+    async function loadSuggestions(query) {
+        if (state.geocodeController) state.geocodeController.abort();
+        const controller = new AbortController();
+        state.geocodeController = controller;
+
+        try {
+            const places = await geocodePlaces(query, controller.signal);
+            if (state.geocodeController !== controller) return;
+            renderSuggestions(places);
+        } catch (err) {
+            if (err?.name !== "AbortError") hideSuggestions();
+        } finally {
+            if (state.geocodeController === controller) {
+                state.geocodeController = null;
+            }
+        }
+    }
+
+    function setSearchBusy(isBusy) {
+        state.searching = isBusy;
+        el.searchSubmit.disabled = isBusy;
+        el.searchSubmit.textContent = isBusy ? "Searching…" : "Search";
+    }
+
+    async function runSearch(rawQuery) {
+        const query = rawQuery.trim();
+        if (!query) {
+            showStatus("Please enter a city or place to search.", "info");
+            el.searchInput.focus();
+            return;
+        }
+
+        if (state.geocodeTimer) {
+            clearTimeout(state.geocodeTimer);
+            state.geocodeTimer = null;
+        }
+        if (state.geocodeController) {
+            state.geocodeController.abort();
+            state.geocodeController = null;
+        }
+        hideSuggestions();
+
+        el.searchInput.value = "";
+        el.clearSearch.hidden = true;
+        el.searchInput.blur();
+
+        const coordinates = parseCoordinateQuery(query);
+        if (coordinates) {
+            fetchAndRenderWeather({ type: "coords", ...coordinates, label: query });
+            return;
+        }
+
+        const zipLocation = parseZipQuery(query);
+        if (zipLocation) {
+            fetchAndRenderWeather({ type: "zip", ...zipLocation, label: query.toUpperCase() });
+            return;
+        }
+
+        setSearchBusy(true);
+        try {
+            const places = await geocodePlaces(query);
+            if (places.length > 0) {
+                fetchAndRenderWeather(buildLocationFromPlace(places[0]));
+                return;
+            }
+        } catch {
+            // Fall through to plain lookup below.
+        } finally {
+            setSearchBusy(false);
+        }
+
+        fetchAndRenderWeather({ type: "city", query });
+    }
+
+    function readGeolocation() {
+        return new Promise((resolve) => {
+            if (!navigator.geolocation) {
+                resolve({ error: { code: 0 } });
+                return;
+            }
+
+            navigator.geolocation.getCurrentPosition(
+                (pos) =>
+                    resolve({
+                        location: {
+                            type: "coords",
+                            lat: Number(pos.coords.latitude.toFixed(4)),
+                            lon: Number(pos.coords.longitude.toFixed(4)),
+                            label: "My location",
+                            source: "device",
+                        },
+                    }),
+                (error) => resolve({ error }),
+                { timeout: 10000, maximumAge: 300000, enableHighAccuracy: false }
+            );
+        });
     }
 
     function renderCurrentWeather(data) {
@@ -407,7 +947,6 @@
             el.sunsetTime.textContent = "--";
         }
 
-        // Detail cards
         const feelsLike = Math.round(data.main.feels_like);
         el.detailFeelsLike.textContent = `${feelsLike}°`;
         el.detailFeelsNote.textContent = describeFeelsLike(data.main.feels_like, data.main.temp);
@@ -463,10 +1002,7 @@
             iconEl.className = "hourly__icon";
             iconEl.setAttribute("role", "img");
             iconEl.setAttribute("aria-label", item.weather?.[0]?.description || "Weather");
-            iconEl.textContent = getWeatherEmoji(
-                item.weather?.[0]?.id,
-                item.weather?.[0]?.icon
-            );
+            iconEl.textContent = getWeatherEmoji(item.weather?.[0]?.id, item.weather?.[0]?.icon);
 
             const tempEl = document.createElement("span");
             tempEl.className = "hourly__temp";
@@ -556,35 +1092,84 @@
         setLoading(true);
 
         try {
-            const weatherUrl = buildQueryUrl("weather", targetLocation, state.units);
-            const forecastUrl = buildQueryUrl("forecast", targetLocation, state.units);
-
-            const [weatherResult, forecastResult] = await Promise.allSettled([
-                fetch(weatherUrl, { signal: controller.signal }),
-                fetch(forecastUrl, { signal: controller.signal }),
-            ]);
-
-            if (weatherResult.status === "rejected") {
-                if (weatherResult.reason?.name === "AbortError") return;
-                throw new Error("Network error. Please check your connection and try again.");
-            }
-
-            const weatherRes = weatherResult.value;
-            const weatherData = await weatherRes.json().catch(() => ({}));
-
-            if (!weatherRes.ok) {
-                throw new Error(getErrorMessage(weatherRes.status, weatherData.message));
-            }
-
+            let weatherData = null;
             let forecastData = null;
-            if (forecastResult.status === "fulfilled" && forecastResult.value.ok) {
-                forecastData = await forecastResult.value.json().catch(() => null);
+            let resolved = { ...targetLocation };
+            let warning = "";
+
+            if (hasBackend()) {
+                try {
+                    const url = buildWeatherApiUrl(targetLocation, state.units);
+                    const data = await apiFetchJson(url, { signal: controller.signal });
+                    weatherData = data.current;
+                    forecastData = data.forecast;
+                    if (isValidLocation(data.resolvedLocation)) {
+                        resolved = { ...data.resolvedLocation, source: targetLocation.source };
+                    }
+                    if (data.stale && data.warning) warning = `${data.warning} Showing the last saved data.`;
+                    else if (data.warning) warning = data.warning;
+                } catch (backendErr) {
+                    if (backendErr?.name === "AbortError") throw backendErr;
+                    // Fallback: fetch directly from OpenWeather so the app still works
+                    const params = new URLSearchParams({ appid: API_KEY, units: state.units });
+                    if (targetLocation.type === "coords") {
+                        params.set("lat", String(targetLocation.lat));
+                        params.set("lon", String(targetLocation.lon));
+                    } else if (targetLocation.type === "zip") {
+                        params.set("zip", `${targetLocation.zip},${targetLocation.country || "us"}`);
+                    } else {
+                        params.set("q", targetLocation.query);
+                    }
+                    const [w, f] = await Promise.all([
+                        fetchJsonDirect(`${OWM_BASE_URL}/weather?${params.toString()}`),
+                        fetchJsonDirect(`${OWM_BASE_URL}/forecast?${params.toString()}`),
+                    ]);
+                    weatherData = w;
+                    forecastData = f;
+                    resolved = {
+                        type: "coords",
+                        lat: w.coord?.lat ?? targetLocation.lat,
+                        lon: w.coord?.lon ?? targetLocation.lon,
+                        label: w.sys?.country ? `${w.name}, ${w.sys.country}` : (w.name || targetLocation.label),
+                        query: w.sys?.country ? `${w.name},${w.sys.country}` : (w.name || targetLocation.query || ""),
+                        source: targetLocation.source,
+                    };
+                }
+            } else {
+                const params = new URLSearchParams({ appid: API_KEY, units: state.units });
+                if (targetLocation.type === "coords") {
+                    params.set("lat", String(targetLocation.lat));
+                    params.set("lon", String(targetLocation.lon));
+                } else if (targetLocation.type === "zip") {
+                    params.set("zip", `${targetLocation.zip},${targetLocation.country || "us"}`);
+                } else {
+                    params.set("q", targetLocation.query);
+                }
+                const [w, f] = await Promise.all([
+                    fetchJsonDirect(`${OWM_BASE_URL}/weather?${params.toString()}`),
+                    fetchJsonDirect(`${OWM_BASE_URL}/forecast?${params.toString()}`),
+                ]);
+                weatherData = w;
+                forecastData = f;
+                resolved = {
+                    type: "coords",
+                    lat: w.coord?.lat ?? targetLocation.lat,
+                    lon: w.coord?.lon ?? targetLocation.lon,
+                    label: w.sys?.country ? `${w.name}, ${w.sys.country}` : (w.name || targetLocation.label),
+                    query: w.sys?.country ? `${w.name},${w.sys.country}` : (w.name || targetLocation.query || ""),
+                    source: targetLocation.source,
+                };
+            }
+
+            if (!weatherData || !weatherData.main || !weatherData.weather) {
+                throw new Error("Weather data was incomplete. Please try again.");
             }
 
             // Commit location only after successful fetch
-            state.location = targetLocation;
+            state.location = resolved;
             state.hasLoadedOnce = true;
             writeStorage(STORAGE_KEYS.location, state.location);
+            savePreferencesToServer({ lastLocation: state.location, units: state.units });
 
             const cityLabel = weatherData.sys?.country
                 ? `${weatherData.name}, ${weatherData.sys.country}`
@@ -592,12 +1177,25 @@
             const cityQuery = weatherData.sys?.country
                 ? `${weatherData.name},${weatherData.sys.country}`
                 : weatherData.name;
-            addRecentCity(cityLabel, cityQuery);
+            addRecentCity({
+                label: cityLabel,
+                query: cityQuery,
+                ...(typeof resolved.lat === "number" && typeof resolved.lon === "number"
+                    ? { lat: resolved.lat, lon: resolved.lon }
+                    : {}),
+            });
+            renderSavedLocations();
+            // Refresh recent list from server (server also records it in DB)
+            loadRecentFromServer().catch(() => {});
 
             renderCurrentWeather(weatherData);
             const timezoneOffset = forecastData?.city?.timezone ?? weatherData.timezone ?? 0;
             renderHourlyForecast(forecastData, timezoneOffset);
             renderDailyForecast(forecastData, timezoneOffset, weatherData.dt);
+
+            if (warning) {
+                showStatus(warning, "info");
+            }
         } catch (err) {
             if (err?.name === "AbortError") return;
             showStatus(err.message || "Something went wrong loading weather data.", "error");
@@ -613,27 +1211,61 @@
     }
 
     // Event bindings
-    el.searchForm.addEventListener("submit", (e) => {
-        e.preventDefault();
-        const query = el.searchInput.value.trim();
-        if (!query) {
-            showStatus("Please enter a city name to search.", "info");
-            el.searchInput.focus();
+    el.searchForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (state.searching) return;
+
+        if (state.activeSuggestion >= 0 && state.suggestions[state.activeSuggestion]) {
+            selectSuggestion(state.activeSuggestion);
             return;
         }
-        fetchAndRenderWeather({ type: "city", query });
-        el.searchInput.value = "";
-        el.clearSearch.hidden = true;
-        el.searchInput.blur();
+
+        runSearch(el.searchInput.value);
     });
 
     el.searchInput.addEventListener("input", () => {
+        const value = el.searchInput.value.trim();
         el.clearSearch.hidden = el.searchInput.value.length === 0;
+
+        if (state.geocodeTimer) {
+            clearTimeout(state.geocodeTimer);
+            state.geocodeTimer = null;
+        }
+        if (state.geocodeController) {
+            state.geocodeController.abort();
+            state.geocodeController = null;
+        }
+
+        if (value.length < 2 || parseZipQuery(value) || parseCoordinateQuery(value)) {
+            hideSuggestions();
+            return;
+        }
+
+        state.geocodeTimer = setTimeout(() => loadSuggestions(value), 280);
+    });
+
+    el.searchInput.addEventListener("keydown", (event) => {
+        if (el.searchSuggestions.hidden || state.suggestions.length === 0) return;
+
+        if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setActiveSuggestion(state.activeSuggestion + 1);
+        } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setActiveSuggestion(state.activeSuggestion - 1);
+        } else if (event.key === "Escape") {
+            hideSuggestions();
+        }
+    });
+
+    el.searchInput.addEventListener("blur", () => {
+        window.setTimeout(hideSuggestions, 140);
     });
 
     el.clearSearch.addEventListener("click", () => {
         el.searchInput.value = "";
         el.clearSearch.hidden = true;
+        hideSuggestions();
         el.searchInput.focus();
     });
 
@@ -642,49 +1274,69 @@
         state.units = nextUnit;
         writeStorage(STORAGE_KEYS.units, nextUnit);
         updateUnitButtons();
+        savePreferencesToServer({ units: nextUnit, lastLocation: state.location });
         fetchAndRenderWeather(state.location);
     }
 
     el.unitMetric.addEventListener("click", () => switchUnit("metric"));
     el.unitImperial.addEventListener("click", () => switchUnit("imperial"));
 
-    el.geoBtn.addEventListener("click", () => {
-        if (!navigator.geolocation) {
-            showStatus("Geolocation is not supported by your browser.", "error");
-            return;
-        }
-
+    el.geoBtn.addEventListener("click", async () => {
         el.geoBtn.disabled = true;
         showStatus("Detecting your location...", "info");
 
-        navigator.geolocation.getCurrentPosition(
-            (pos) => {
-                el.geoBtn.disabled = false;
-                fetchAndRenderWeather({
-                    type: "coords",
-                    lat: Number(pos.coords.latitude.toFixed(4)),
-                    lon: Number(pos.coords.longitude.toFixed(4)),
-                });
-            },
-            (err) => {
-                el.geoBtn.disabled = false;
-                const messages = {
-                    1: "Location access was denied. Search for a city instead.",
-                    2: "Your location could not be determined.",
-                    3: "Location request timed out. Please try again.",
-                };
-                showStatus(messages[err.code] || "Unable to access your location.", "error");
-            },
-            { timeout: 10000, maximumAge: 300000 }
-        );
+        const { location, error } = await readGeolocation();
+        el.geoBtn.disabled = false;
+
+        if (!location) {
+            showStatus(
+                GEO_ERROR_MESSAGES[error?.code] || "Unable to access your location.",
+                "error"
+            );
+            return;
+        }
+
+        fetchAndRenderWeather(location);
     });
+
+    if (el.saveLocationBtn) {
+        el.saveLocationBtn.addEventListener("click", saveCurrentLocation);
+    }
 
     el.statusClose.addEventListener("click", hideStatus);
 
     // Initialize
-    document.addEventListener("DOMContentLoaded", () => {
+    async function init() {
+        await loadPreferencesFromServer();
         updateUnitButtons();
-        renderRecentCities(state.location.type === "city" ? state.location.query : "");
+        renderRecentCities(state.location.label || state.location.query || "");
+        renderSavedLocations();
+
+        // Load DB-backed data in parallel (non-blocking for weather render)
+        loadRecentFromServer().catch(() => {});
+        loadSavedFromServer().catch(() => {});
+
+        // First visit: ask the browser for the visitor's location and use it.
+        if (!state.hasStoredLocation) {
+            showStatus("Requesting your location...", "info");
+            setLoading(true);
+            const { location } = await readGeolocation();
+            fetchAndRenderWeather(location || DEFAULT_LOCATION);
+            return;
+        }
+
         fetchAndRenderWeather(state.location);
-    });
+
+        // If the last chosen spot was the device location, keep it up to date.
+        if (state.location.source === "device") {
+            const { location } = await readGeolocation();
+            if (location) fetchAndRenderWeather(location);
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", init);
+    } else {
+        init();
+    }
 })();

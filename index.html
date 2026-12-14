@@ -27,10 +27,14 @@
                     type="search"
                     id="search-input"
                     class="search__input"
-                    placeholder="Search city (e.g., Tokyo, New York)..."
-                    aria-label="Search for a city"
+                    placeholder="Search any city, town, or place..."
+                    aria-label="Search for a city or place"
                     autocomplete="off"
                     spellcheck="false"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-controls="search-suggestions"
+                    aria-expanded="false"
                 >
                 <button type="button" id="clear-search" class="search__clear" aria-label="Clear search" hidden>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -38,7 +42,8 @@
                         <line x1="6" y1="6" x2="18" y2="18"></line>
                     </svg>
                 </button>
-                <button type="submit" class="search__submit">Search</button>
+                <button type="submit" class="search__submit" id="search-submit">Search</button>
+                <ul class="search__suggestions" id="search-suggestions" role="listbox" aria-label="Matching places" hidden></ul>
             </form>
 
             <div class="controls">
@@ -57,6 +62,19 @@
         </header>
 
         <nav class="recent-bar" id="recent-cities" aria-label="Recent searches" hidden></nav>
+
+        <section class="panel saved-panel" aria-label="Saved locations">
+            <div class="panel__header saved-panel__header">
+                <div>
+                    <h2 class="panel__title">Saved locations</h2>
+                    <p class="panel__subtitle" id="saved-subtitle">Keep your favorite places handy</p>
+                </div>
+                <button type="button" id="save-location-btn" class="icon-btn icon-btn--small" aria-label="Save current location">
+                    <span class="icon-btn__label">Save current</span>
+                </button>
+            </div>
+            <div class="saved-list" id="saved-list"></div>
+        </section>
 
         <div class="status-banner" id="status-banner" role="status" aria-live="polite" hidden>
             <span class="status-banner__text" id="status-text"></span>

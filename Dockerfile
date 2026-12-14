@@ -1,7 +1,6 @@
-FROM nginx:alpine
-
-WORKDIR /usr/share/nginx/html
-
-COPY . .
-
-EXPOSE 80
+﻿FROM node:22-alpine
+WORKDIR /app
+COPY package.json server.js index.html style.css script.js ./
+ENV PORT=3000
+EXPOSE 3000
+CMD ["node", "server.js"]
